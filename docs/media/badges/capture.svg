@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="209" height="20" role="img" aria-label="capture: SAM 3D Body + GVHMR">
+<title>capture: SAM 3D Body + GVHMR</title>
+<linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>
+<clipPath id="r"><rect width="209" height="20" rx="3" fill="#fff"/></clipPath>
+<g clip-path="url(#r)"><rect width="57" height="20" fill="#2b2f3a"/><rect x="57" width="152" height="20" fill="#f59e0b"/><rect width="209" height="20" fill="url(#s)"/></g>
+<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+<text x="28.5" y="15" fill="#010101" fill-opacity=".3">capture</text><text x="28.5" y="14">capture</text>
+<text x="133.0" y="15" fill="#010101" fill-opacity=".3">SAM 3D Body + GVHMR</text><text x="133.0" y="14">SAM 3D Body + GVHMR</text>
+</g></svg>

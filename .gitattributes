@@ -1,0 +1,7 @@
+# Release archives (scripts/make_release.sh, git archive) leave out machine-specific and repository-only files.
+local.env                    export-ignore
+.github/                     export-ignore
+.pre-commit-config.yaml      export-ignore
+
+# Shell scripts keep LF line endings on every platform
+*.sh text eol=lf

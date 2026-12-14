@@ -1,0 +1,21 @@
+# Optional: `pre-commit install` runs these on each commit. They use the tools pinned in requirements-dev.txt
+# (envs/dev), so they work offline and match scripts/run_tests.sh.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        entry: envs/dev/bin/ruff check
+        language: system
+        types: [python]
+      - id: shellcheck
+        name: shellcheck
+        entry: envs/dev/bin/shellcheck -S warning -x
+        language: system
+        types: [shell]
+        exclude: ^scripts/archive/
+      - id: no-local-env
+        name: keep machine settings out of commits
+        entry: local.env is machine-specific; copy local.env.example instead
+        language: fail
+        files: ^local\.env$

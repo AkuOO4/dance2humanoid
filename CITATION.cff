@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "Bharatanatyam on a Unitree G1: from a dance video to a humanoid policy in simulation"
+authors:
+  - given-names: Akshay
+license: MIT
+abstract: >-
+  A pipeline that turns a dance video into a reference motion for the 29-DoF Unitree G1 humanoid and trains a
+  reinforcement-learning policy that dances it in Isaac Lab: SAM 3D Body and GVHMR body capture, GMR retargeting,
+  BeyondMimic motion tracking with PPO, and a local web UI (G1 Dance Studio) for the whole process.
+keywords:
+  - humanoid robot
+  - Unitree G1
+  - motion imitation
+  - reinforcement learning
+  - Isaac Lab
+  - Bharatanatyam
+  - dance

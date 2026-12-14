@@ -1,0 +1,23 @@
+# CPU-only checks (scripts/run_tests.sh): unit tests, ruff, shellcheck. The GPU smoke test
+# (scripts/smoke_test.sh) needs Isaac Sim and an NVIDIA GPU and is run by hand before a release.
+name: tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  cpu-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the dev tools
+        run: |
+          python -m venv envs/dev
+          envs/dev/bin/pip install -r requirements-dev.txt
+      - name: Run the checks
+        run: scripts/run_tests.sh

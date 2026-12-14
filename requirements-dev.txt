@@ -1,0 +1,8 @@
+# Development tools for the CPU-only checks (unit tests, lint). Not needed to train or capture.
+#   uv venv envs/dev --python 3.12 && uv pip install --python envs/dev/bin/python -r requirements-dev.txt
+#   scripts/run_tests.sh
+numpy==2.5.5
+pytest==9.2.0
+pyyaml==6.0.4
+ruff==0.17.7
+shellcheck-py==0.11.0.1

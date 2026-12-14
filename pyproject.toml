@@ -1,0 +1,22 @@
+# Tooling configuration only: this repository is a set of scripts and a web UI, not an installable package.
+# The dev tools are pinned in requirements-dev.txt (envs/dev); run them through scripts/run_tests.sh.
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"   # the GMR / GENMO venvs run Python 3.10; the studio and SAM 3D Body run 3.12
+extend-exclude = ["third_party", "envs", "data", "logs", "scripts/archive", "studio/static_old"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]   # import order is not enforced (several scripts import after sys.path edits)
+ignore = [
+    "E501",    # long lines: some tables and messages read better on one line; the formatter is not enforced
+    "E731",    # named lambdas are used for one-line helpers
+    "E702",    # short "a = 1; b = 2" lines in the SAM 3D Body exporter
+    "B905",    # zip(strict=) would change behaviour where lengths are allowed to differ
+    "B008",    # FastAPI's Depends/File defaults in argument lists
+    "UP006", "UP007", "UP035", "UP045",  # keep typing spellings readable on Python 3.10
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

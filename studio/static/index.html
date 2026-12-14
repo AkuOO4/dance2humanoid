@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="studio-token" content="__TOKEN__">
+<meta name="color-scheme" content="light dark">
+<title>G1 Dance Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css?v=__V__">
+<script src="/static/app.js?v=__V__" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="topbar">
+  <a class="brand" href="#" id="brand"><span class="brand-mark" aria-hidden="true"></span><span>G1 Dance Studio</span></a>
+  <div id="sys" class="sys" aria-live="polite"></div>
+  <div class="top-actions">
+    <button id="btn-bell" class="btn ghost icon-only on-dark" type="button" aria-pressed="false"
+      title="Desktop notifications when a step finishes or fails"></button>
+    <button id="btn-help" class="btn ghost icon-only on-dark" type="button" title="Keyboard shortcuts (?)"></button>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Projects">
+    <div class="side-actions">
+      <button id="btn-new" class="btn primary block" type="button"></button>
+      <button id="btn-import" class="btn block" type="button"></button>
+    </div>
+    <div class="side-head">
+      <h2 class="side-title">Projects</h2>
+      <input id="filter" class="filter" type="search" placeholder="Filter" aria-label="Filter projects" autocomplete="off">
+    </div>
+    <ul id="project-list" class="project-list"></ul>
+  </nav>
+  <main id="main" class="main" tabindex="-1">
+    <section id="home" class="home"></section>
+    <div id="project" hidden></div>
+  </main>
+</div>
+
+<dialog id="dlg-new" class="dialog wide" aria-labelledby="dlg-new-title">
+  <form id="form-new">
+    <h2 id="dlg-new-title">New project</h2>
+    <label class="drop" id="drop">
+      <input name="file" type="file" accept="video/*,.mkv" required class="sr-only">
+      <span class="drop-icon" id="drop-icon"></span>
+      <span class="drop-title" id="drop-title">Drop a dance video here, or click to choose one</span>
+      <span class="drop-sub" id="drop-sub">MP4, MOV, MKV, WebM or AVI, up to 8 GB. One dancer, whole body and feet in view,
+        fixed camera.</span>
+    </label>
+    <label class="field">Project name
+      <input name="name" required pattern="[A-Za-z][A-Za-z0-9_\-]{0,39}" maxlength="40" autocomplete="off"
+        placeholder="my_dance_part2">
+      <span class="hint" id="name-hint">Letters, digits, - and _, starting with a letter.</span>
+    </label>
+    <label class="field">Source and permission
+      <textarea name="notes" rows="2" maxlength="2000" placeholder="Where the video is from, who agreed and when"></textarea>
+    </label>
+    <label class="check"><input name="rights" type="checkbox" required>
+      <span>I have the dancer's or owner's permission to use this video.</span></label>
+    <div class="upload-progress" id="upload-progress" hidden>
+      <div class="bar"><span></span></div><span class="hint" id="upload-text"></span>
+    </div>
+    <p class="form-error" id="new-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary">Upload and create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-import" class="dialog" aria-labelledby="dlg-import-title">
+  <form id="form-import">
+    <h2 id="dlg-import-title">Import a processed clip</h2>
+    <p class="hint">Clips that went through scripts/process_clip.sh before the studio existed. Their first three steps
+      are read-only; you can review them, train, and export.</p>
+    <label class="field">Clip <select name="clip" required></select></label>
+    <label class="field">Notes <textarea name="notes" rows="2" maxlength="2000"></textarea></label>
+    <p class="form-error" id="import-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary">Import</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-ask" class="dialog" aria-labelledby="ask-title">
+  <div class="dialog-inner">
+    <h2 id="ask-title"></h2>
+    <div id="ask-body" class="ask-body"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="ask-cancel">Cancel</button>
+      <button type="button" class="btn primary" id="ask-ok">OK</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="dlg-delete" class="dialog" aria-labelledby="del-title">
+  <form id="form-delete">
+    <h2 id="del-title">Delete project</h2>
+    <div id="del-body" class="ask-body"></div>
+    <label class="check" id="del-runs-wrap"><input type="checkbox" name="runs"><span id="del-runs-label"></span></label>
+    <label class="field"><span>Type <b id="del-name"></b> to confirm</span>
+      <input name="confirm" autocomplete="off" spellcheck="false"></label>
+    <p class="form-error" id="del-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn danger-solid" disabled>Delete</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-help" class="dialog" aria-labelledby="help-title">
+  <div class="dialog-inner">
+    <h2 id="help-title">Keyboard shortcuts</h2>
+    <table class="keys">
+      <tbody>
+        <tr><td><kbd>1</kbd> … <kbd>5</kbd></td><td>Go to step 1 to 5</td></tr>
+        <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Previous or next step</td></tr>
+        <tr><td><kbd>,</kbd> <kbd>.</kbd></td><td>One frame back or forward in the last video you used</td></tr>
+        <tr><td><kbd>K</kbd></td><td>Play or pause that video</td></tr>
+        <tr><td><kbd>I</kbd> <kbd>O</kbd></td><td>Step 1: set the start or end of the clip at the player's time</td></tr>
+        <tr><td><kbd>?</kbd></td><td>This list</td></tr>
+      </tbody>
+    </table>
+    <div class="dialog-actions"><button type="button" class="btn primary" data-close>Close</button></div>
+  </div>
+</dialog>
+
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

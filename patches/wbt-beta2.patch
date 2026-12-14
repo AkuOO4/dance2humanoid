@@ -1,0 +1,863 @@
+diff --git a/scripts/csv_to_npz.py b/scripts/csv_to_npz.py
+index 0bf9935..506f21b 100644
+--- a/scripts/csv_to_npz.py
++++ b/scripts/csv_to_npz.py
+@@ -10,6 +10,7 @@
+ """Launch Isaac Sim Simulator first."""
+ 
+ import argparse
++import os
+ import numpy as np
+ 
+ from isaaclab.app import AppLauncher
+@@ -28,7 +29,10 @@ parser.add_argument(
+         " loaded."
+     ),
+ )
+-parser.add_argument("--output_name", type=str, required=True, help="The name of the motion npz file.")
++parser.add_argument("--output_file", type=str, default="/tmp/motion.npz", help="The path of the output npz file.")
++parser.add_argument(
++    "--output_name", type=str, default=None, help="Name of the motion in the W&B registry; uploads only if given."
++)
+ parser.add_argument("--output_fps", type=int, default=50, help="The fps of the output motion.")
+ 
+ # append AppLauncher cli args
+@@ -300,18 +304,28 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene, joi
+                 "body_ang_vel_w",
+             ):
+                 log[k] = np.stack(log[k], axis=0)
+-
+-            np.savez("/tmp/motion.npz", **log)
+-
+-            import wandb
+-
+-            COLLECTION = args_cli.output_name
+-            run = wandb.init(project="csv_to_npz", name=COLLECTION)
+-            print(f"[INFO]: Logging motion to wandb: {COLLECTION}")
+-            REGISTRY = "motions"
+-            logged_artifact = run.log_artifact(artifact_or_path="/tmp/motion.npz", name=COLLECTION, type=REGISTRY)
+-            run.link_artifact(artifact=logged_artifact, target_path=f"wandb-registry-{REGISTRY}/{COLLECTION}")
+-            print(f"[INFO]: Motion saved to wandb registry: {REGISTRY}/{COLLECTION}")
++            # name the bodies and joints so the file can be checked without the simulator
++            log["body_names"] = np.array(robot.body_names)
++            log["joint_names"] = np.array(robot.joint_names)
++
++            os.makedirs(os.path.dirname(os.path.abspath(args_cli.output_file)), exist_ok=True)
++            np.savez(args_cli.output_file, **log)
++            print(f"[INFO]: Motion saved to: {args_cli.output_file}")
++
++            if args_cli.output_name is not None:
++                import wandb
++
++                COLLECTION = args_cli.output_name
++                run = wandb.init(project="csv_to_npz", name=COLLECTION)
++                print(f"[INFO]: Logging motion to wandb: {COLLECTION}")
++                REGISTRY = "motions"
++                logged_artifact = run.log_artifact(
++                    artifact_or_path=args_cli.output_file, name=COLLECTION, type=REGISTRY
++                )
++                run.link_artifact(artifact=logged_artifact, target_path=f"wandb-registry-{REGISTRY}/{COLLECTION}")
++                print(f"[INFO]: Motion saved to wandb registry: {REGISTRY}/{COLLECTION}")
++            # one pass over the motion is enough; stop instead of looping the replay forever
++            break
+ 
+ 
+ def main():
+diff --git a/scripts/play.py b/scripts/play.py
+index 137f020..d527901 100644
+--- a/scripts/play.py
++++ b/scripts/play.py
+@@ -3,17 +3,241 @@
+ #
+ # SPDX-License-Identifier: BSD-3-Clause
+ 
+-"""Unified playback executable for 'new' reinforcement learning tasks."""
++"""Script to play a trained motion tracking policy with RSL-RL.
++
++Standalone script for Isaac Lab 3.0.0-beta2, modelled on ``scripts/reinforcement_learning/rsl_rl/play.py``
++from that release. Loads a local ``--checkpoint`` with a local ``--motion_file``, or a W&B run via
++``--wandb_path`` (which also brings the motion artifact the run was trained on).
++"""
++
++import argparse
++import contextlib
++import importlib.metadata as metadata
++import os
++import pathlib
++import sys
++import time
++
++import gymnasium as gym
++import torch
++from rsl_rl.utils import resolve_callable
++
++from isaaclab.envs import ManagerBasedRLEnvCfg
++from isaaclab.utils.assets import retrieve_file_path
++from isaaclab.utils.dict import print_dict
++from isaaclab.utils.seed import configure_seed
++
++from isaaclab_rl.rsl_rl import RslRlBaseRunnerCfg, RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
++
++import isaaclab_tasks  # noqa: F401
++from isaaclab_tasks.utils import add_launcher_args, launch_simulation, setup_preset_cli
++from isaaclab_tasks.utils.hydra import hydra_task_config
+ 
+ import whole_body_tracking.tasks  # noqa: F401
++from whole_body_tracking.rl.entrypoints.backends import cli_args_rsl_rl as cli_args
++
++# PLACEHOLDER: Extension template (do not remove this comment)
++with contextlib.suppress(ImportError):
++    import isaaclab_tasks_experimental  # noqa: F401
++
++# -- argparse ----------------------------------------------------------------
++parser = argparse.ArgumentParser(description="Play a motion tracking agent with RSL-RL.")
++parser.add_argument("--video", action="store_true", default=False, help="Record a video of the rollout.")
++parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
++parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
++parser.add_argument("--task", type=str, default=None, help="Name of the task.")
++parser.add_argument(
++    "--agent", type=str, default="rsl_rl_cfg_entry_point", help="Name of the RL agent configuration entry point."
++)
++parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
++parser.add_argument("--motion_file", type=str, default=None, help="Local motion .npz from csv_to_npz.py.")
++parser.add_argument("--real-time", action="store_true", default=False, help="Run in real-time, if possible.")
++parser.add_argument(
++    "--full_clip",
++    action="store_true",
++    default=False,
++    help="Play the whole clip once from frame 0 (no pushes, no start noise, no early termination), then exit."
++    " With --video the video covers the whole clip.",
++)
++cli_args.add_rsl_rl_args(parser)
++add_launcher_args(parser)
++args_cli, remaining_args = setup_preset_cli(parser)
++
++if args_cli.video:
++    args_cli.enable_cameras = True
++if args_cli.checkpoint is None and args_cli.wandb_path is None:
++    parser.error("one of --checkpoint or --wandb_path is required")
++if args_cli.checkpoint is not None and args_cli.motion_file is None:
++    parser.error("--motion_file is required with --checkpoint")
++
++# clear out sys.argv for Hydra
++sys.argv = [sys.argv[0]] + remaining_args
++
++# Check for installed RSL-RL version
++installed_version = metadata.version("rsl-rl-lib")
++
++
++def resolve_wandb_run(env_cfg: ManagerBasedRLEnvCfg) -> tuple[str, str]:
++    """Download the latest (or named) checkpoint of a W&B run and point the env at the run's motion.
++
++    Returns:
++        The local checkpoint path and the W&B run path.
++    """
++    import wandb
++
++    run_path = args_cli.wandb_path
++    if "model" in args_cli.wandb_path:
++        run_path = "/".join(args_cli.wandb_path.split("/")[:-1])
++    wandb_run = wandb.Api().run(run_path)
++    # files are all model_xxx.pt; take the one named in the path or the largest iteration
++    files = [file.name for file in wandb_run.files() if "model" in file.name]
++    if "model" in args_cli.wandb_path:
++        file = args_cli.wandb_path.split("/")[-1]
++    else:
++        file = max(files, key=lambda x: int(x.split("_")[1].split(".")[0]))
++    wandb_run.file(str(file)).download("./logs/rsl_rl/temp", replace=True)
++
++    art = next((a for a in wandb_run.used_artifacts() if a.type == "motions"), None)
++    if art is not None:
++        env_cfg.commands.motion.motion_file = str(pathlib.Path(art.download()) / "motion.npz")
++    elif args_cli.motion_file is None:
++        raise RuntimeError(f"W&B run {run_path} has no motion artifact; pass --motion_file.")
++    return f"./logs/rsl_rl/temp/{file}", run_path
++
++
++@hydra_task_config(args_cli.task, args_cli.agent)
++def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
++    """Play with RSL-RL agent."""
++    with launch_simulation(env_cfg, args_cli):
++        # the exporter imports isaaclab.envs, which loads USD; importing it before the app starts
++        # loads a second copy of the USD libraries and crashes Kit at startup
++        from whole_body_tracking.utils.exporter import attach_onnx_metadata
++
++        # override configurations with non-hydra CLI arguments
++        agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
++        env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
++
++        # handle deprecated configurations
++        agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)
++
++        # set the environment seed
++        # note: certain randomizations occur in the environment initialization so we set the seed here
++        env_cfg.seed = agent_cfg.seed
++        env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
++
++        # resolve the checkpoint and the reference motion
++        if args_cli.motion_file is not None:
++            env_cfg.commands.motion.motion_file = os.path.abspath(retrieve_file_path(args_cli.motion_file))
++        if args_cli.checkpoint is not None:
++            resume_path = retrieve_file_path(args_cli.checkpoint)
++            run_path = os.path.basename(os.path.dirname(os.path.abspath(resume_path)))
++        else:
++            resume_path, run_path = resolve_wandb_run(env_cfg)
++        print(f"[INFO] Reference motion: {env_cfg.commands.motion.motion_file}")
++        if args_cli.full_clip:
++            from whole_body_tracking.utils.full_clip import configure_full_clip, front_view_eye, start_from_frame_zero
++
++            args_cli.video_length = configure_full_clip(env_cfg, env_cfg.commands.motion.motion_file)
++            start_from_frame_zero()
++            # film from the front, like the source video, for side-by-side review
++            env_cfg.viewer.eye = front_view_eye(env_cfg.commands.motion.motion_file)
++            print(f"[INFO] Full clip: {args_cli.video_length} steps from frame 0")
++
++        log_dir = os.path.dirname(resume_path)
++
++        # set the log directory for the environment
++        env_cfg.log_dir = log_dir
++
++        # create isaac environment
++        env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
++
++        # wrap for video recording
++        if args_cli.video:
++            video_kwargs = {
++                "video_folder": os.path.join(log_dir, "videos", "play"),
++                "step_trigger": lambda step: step == 0,
++                "video_length": args_cli.video_length,
++                "disable_logger": True,
++            }
++            print("[INFO] Recording a video of the rollout.")
++            print_dict(video_kwargs, nesting=4)
++            env = gym.wrappers.RecordVideo(env, **video_kwargs)
++
++        # wrap around environment for rsl-rl
++        env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
++
++        print(f"[INFO]: Loading model checkpoint from: {resume_path}")
++        # load previously trained model with the runner named by the agent config
++        runner_class = resolve_callable(agent_cfg.class_name)
++        runner = runner_class(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
++        # configure_seed must be called after runner construction so that PyTorch deterministic settings
++        # do not interfere with the runner's internal initialization.
++        if args_cli.deterministic:
++            configure_seed(env_cfg.seed, True)
++        runner.load(resume_path)
++
++        # obtain the trained policy for inference
++        policy = runner.get_inference_policy(device=env.unwrapped.device)
++
++        # export the trained policy to JIT and ONNX formats; the ONNX file carries the tracking metadata
++        # (joint order, gains, action scale) that the deployment and sim2sim controllers read
++        export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
++        runner.export_policy_to_jit(path=export_model_dir, filename="policy.pt")
++        runner.export_policy_to_onnx(env.unwrapped, path=export_model_dir, filename="policy.onnx")
++        attach_onnx_metadata(env.unwrapped, run_path, path=export_model_dir, filename="policy.onnx")
++        print(f"[INFO] Exported JIT and ONNX policies to: {export_model_dir}")
++
++        dt = env.unwrapped.step_dt
++
++        # On beta2 the Kit video capture places its camera once, from the world-frame eye/lookat, and ignores
++        # viewer.origin_type="asset_root"; a motion away from the world origin ends up out of frame. Re-aim the
++        # capture camera at the robot every step, keeping the configured viewer.eye offset. The camera prim path
++        # comes from the recorder's private capture object (isaaclab_physx IsaacsimKitPerspectiveVideo).
++        def follow_robot():
++            root = env.unwrapped.scene["robot"].data.root_pos_w
++            root = getattr(root, "torch", root)[0].cpu().tolist()
++            eye = [r + e for r, e in zip(root, env_cfg.viewer.eye)]
++            capture = getattr(getattr(env.unwrapped, "video_recorder", None), "_capture", None)
++            if capture is not None and hasattr(capture.cfg, "camera_prim_path"):
++                from isaacsim.core.rendering_manager import ViewportManager
++
++                capture.cfg.eye, capture.cfg.lookat = tuple(eye), tuple(root)  # used by the first frame
++                ViewportManager.set_camera_view(capture.cfg.camera_prim_path, eye=eye, target=root)
++            else:
++                env.unwrapped.sim.set_camera_view(eye=eye, target=root)
+ 
+-from whole_body_tracking.rl.entrypoints import run_play_cli
++        # reset environment
++        obs = env.get_observations()
++        if args_cli.video:
++            follow_robot()
++        timestep = 0
++        # simulate environment
++        try:
++            while True:
++                start_time = time.time()
++                # run everything in inference mode
++                with torch.inference_mode():
++                    # agent stepping
++                    actions = policy(obs)
++                    # env stepping
++                    obs, _, dones, _ = env.step(actions)
++                    # reset recurrent states for episodes that have terminated
++                    policy.reset(dones)
++                if args_cli.video:
++                    follow_robot()
++                timestep += 1
++                if (args_cli.video or args_cli.full_clip) and timestep == args_cli.video_length:
++                    break
+ 
++                sleep_time = dt - (time.time() - start_time)
++                if args_cli.real_time and sleep_time > 0:
++                    time.sleep(sleep_time)
+ 
+-def main(argv: list[str] | None = None) -> int:
+-    """Run the selected reinforcement learning play library."""
+-    return run_play_cli(argv)
++            # close the simulator
++            env.close()
++        except KeyboardInterrupt:
++            pass
+ 
+ 
+ if __name__ == "__main__":
+-    raise SystemExit(main())
+\ No newline at end of file
++    main()
+diff --git a/scripts/replay_npz.py b/scripts/replay_npz.py
+index 27fc922..d80ec7b 100644
+--- a/scripts/replay_npz.py
++++ b/scripts/replay_npz.py
+@@ -16,7 +16,9 @@ from isaaclab.app import AppLauncher
+ 
+ # add argparse arguments
+ parser = argparse.ArgumentParser(description="Replay converted motions.")
+-parser.add_argument("--registry_name", type=str, required=True, help="The name of the wand registry.")
++motion_source = parser.add_mutually_exclusive_group(required=True)
++motion_source.add_argument("--motion_file", type=str, default=None, help="Local motion .npz from csv_to_npz.py.")
++motion_source.add_argument("--registry_name", type=str, default=None, help="The name of the wand registry.")
+ 
+ # append AppLauncher cli args
+ AppLauncher.add_app_launcher_args(parser)
+@@ -67,16 +69,19 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene):
+     # Define simulation stepping
+     sim_dt = sim.get_physics_dt()
+ 
+-    registry_name = args_cli.registry_name
+-    if ":" not in registry_name:  # Check if the registry name includes alias, if not, append ":latest"
+-        registry_name += ":latest"
+-    import pathlib
++    if args_cli.motion_file is not None:
++        motion_file = args_cli.motion_file
++    else:
++        registry_name = args_cli.registry_name
++        if ":" not in registry_name:  # Check if the registry name includes alias, if not, append ":latest"
++            registry_name += ":latest"
++        import pathlib
+ 
+-    import wandb
++        import wandb
+ 
+-    api = wandb.Api()
+-    artifact = api.artifact(registry_name)
+-    motion_file = str(pathlib.Path(artifact.download()) / "motion.npz")
++        api = wandb.Api()
++        artifact = api.artifact(registry_name)
++        motion_file = str(pathlib.Path(artifact.download()) / "motion.npz")
+ 
+     motion = MotionLoader(
+         motion_file,
+diff --git a/scripts/train.py b/scripts/train.py
+index 72f42d9..4ed725b 100644
+--- a/scripts/train.py
++++ b/scripts/train.py
+@@ -3,17 +3,186 @@
+ #
+ # SPDX-License-Identifier: BSD-3-Clause
+ 
+-"""Unified training executable for 'new' reinforcement learning tasks."""
++"""Script to train a motion tracking policy with RSL-RL.
++
++Standalone script for Isaac Lab 3.0.0-beta2, modelled on ``scripts/reinforcement_learning/rsl_rl/train.py``
++from that release (the unified ``isaaclab_rl.entrypoints`` backend this port was written against does not
++exist in beta2). The reference motion comes from a local ``--motion_file`` or from the W&B registry via
++``--registry_name``.
++"""
++
++import argparse
++import contextlib
++import importlib.metadata as metadata
++import os
++import pathlib
++import sys
++import time
++from datetime import datetime
++
++import gymnasium as gym
++import torch
++from packaging import version
++from rsl_rl.utils import resolve_callable
++
++from isaaclab.envs import ManagerBasedRLEnvCfg
++from isaaclab.utils.assets import retrieve_file_path
++from isaaclab.utils.dict import print_dict
++from isaaclab.utils.io import dump_yaml
++from isaaclab.utils.seed import configure_seed
++
++from isaaclab_rl.rsl_rl import RslRlBaseRunnerCfg, RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
++
++import isaaclab_tasks  # noqa: F401
++from isaaclab_tasks.utils import add_launcher_args, launch_simulation, setup_preset_cli
++from isaaclab_tasks.utils.hydra import hydra_task_config
+ 
+ import whole_body_tracking.tasks  # noqa: F401
++from whole_body_tracking.rl.entrypoints.backends import cli_args_rsl_rl as cli_args
++
++# PLACEHOLDER: Extension template (do not remove this comment)
++with contextlib.suppress(ImportError):
++    import isaaclab_tasks_experimental  # noqa: F401
++
++RSL_RL_VERSION = "5.0.1"
++
++torch.backends.cuda.matmul.allow_tf32 = True
++torch.backends.cudnn.allow_tf32 = True
++torch.backends.cudnn.deterministic = False
++torch.backends.cudnn.benchmark = False
++
++# -- argparse ----------------------------------------------------------------
++parser = argparse.ArgumentParser(description="Train a motion tracking agent with RSL-RL.")
++parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
++parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
++parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
++parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
++parser.add_argument("--task", type=str, default=None, help="Name of the task.")
++parser.add_argument(
++    "--agent", type=str, default="rsl_rl_cfg_entry_point", help="Name of the RL agent configuration entry point."
++)
++parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
++parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
++motion_source = parser.add_mutually_exclusive_group(required=True)
++motion_source.add_argument("--motion_file", type=str, default=None, help="Local motion .npz from csv_to_npz.py.")
++motion_source.add_argument("--registry_name", type=str, default=None, help="W&B registry name of the motion.")
++cli_args.add_rsl_rl_args(parser)
++add_launcher_args(parser)
++args_cli, remaining_args = setup_preset_cli(parser)
++
++if args_cli.video:
++    args_cli.enable_cameras = True
++
++# clear out sys.argv for Hydra
++sys.argv = [sys.argv[0]] + remaining_args
++
++# -- check RSL-RL version ----------------------------------------------------
++installed_version = metadata.version("rsl-rl-lib")
++if version.parse(installed_version) < version.parse(RSL_RL_VERSION):
++    print(f"Please install RSL-RL >= {RSL_RL_VERSION}. Existing version is: '{installed_version}'.")
++    exit(1)
++
++
++def resolve_motion_file() -> tuple[str, str | None]:
++    """Return the local motion file path and the W&B registry name (``None`` for a local file)."""
++    if args_cli.motion_file is not None:
++        return os.path.abspath(retrieve_file_path(args_cli.motion_file)), None
++    registry_name = args_cli.registry_name
++    if ":" not in registry_name:  # Check if the registry name includes alias, if not, append ":latest"
++        registry_name += ":latest"
++    import wandb
++
++    artifact = wandb.Api().artifact(registry_name)
++    return str(pathlib.Path(artifact.download()) / "motion.npz"), registry_name
++
++
++@hydra_task_config(args_cli.task, args_cli.agent)
++def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
++    """Train with RSL-RL agent."""
++    with launch_simulation(env_cfg, args_cli):
++        # override configurations with non-hydra CLI arguments
++        agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
++        env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
++        agent_cfg.max_iterations = (
++            args_cli.max_iterations if args_cli.max_iterations is not None else agent_cfg.max_iterations
++        )
++
++        # handle deprecated configurations
++        agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)
++
++        # set the environment seed
++        # note: certain randomizations occur in the environment initialization so we set the seed here
++        env_cfg.seed = agent_cfg.seed
++        env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
++
++        # load the reference motion
++        env_cfg.commands.motion.motion_file, registry_name = resolve_motion_file()
++        print(f"[INFO] Reference motion: {env_cfg.commands.motion.motion_file}")
++
++        # specify directory for logging experiments
++        log_root_path = os.path.join("logs", "rsl_rl", agent_cfg.experiment_name)
++        log_root_path = os.path.abspath(log_root_path)
++        print(f"[INFO] Logging experiment in directory: {log_root_path}")
++        # specify directory for logging runs: {time-stamp}_{run_name}
++        log_dir = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
++        print(f"Exact experiment name requested from command line: {log_dir}")
++        if agent_cfg.run_name:
++            log_dir += f"_{agent_cfg.run_name}"
++        log_dir = os.path.join(log_root_path, log_dir)
++
++        # set the log directory for the environment
++        env_cfg.log_dir = log_dir
++
++        # create isaac environment
++        env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
++
++        # wrap for video recording
++        if args_cli.video:
++            video_kwargs = {
++                "video_folder": os.path.join(log_dir, "videos", "train"),
++                "step_trigger": lambda step: step % args_cli.video_interval == 0,
++                "video_length": args_cli.video_length,
++                "disable_logger": True,
++            }
++            print("[INFO] Recording videos during training.")
++            print_dict(video_kwargs, nesting=4)
++            env = gym.wrappers.RecordVideo(env, **video_kwargs)
++
++        start_time = time.time()
++
++        # wrap around environment for rsl-rl
++        env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+ 
+-from whole_body_tracking.rl.entrypoints import run_train_cli
++        # create the runner named by the agent config (MotionOnPolicyRunner exports ONNX on every save)
++        runner_class = resolve_callable(agent_cfg.class_name)
++        runner = runner_class(
++            env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device, registry_name=registry_name
++        )
++        # configure_seed must be called after runner construction so that PyTorch deterministic settings
++        # do not interfere with the runner's internal initialization.
++        if args_cli.deterministic:
++            configure_seed(env_cfg.seed, True)
++        # write git state to logs
++        runner.add_git_repo_to_log(__file__)
++        # resume from a checkpoint if requested
++        if args_cli.checkpoint:
++            resume_path = retrieve_file_path(args_cli.checkpoint)
++            print(f"[INFO]: Loading model checkpoint from: {resume_path}")
++            runner.load(resume_path)
+ 
++        # dump the configuration into log-directory
++        dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
++        dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)
+ 
+-def main(argv: list[str] | None = None) -> int:
+-    """Run the selected reinforcement learning training library."""
+-    return run_train_cli(argv)
++        # run training
++        try:
++            runner.learn(num_learning_iterations=agent_cfg.max_iterations, init_at_random_ep_len=True)
++            print(f"Training time: {round(time.time() - start_time, 2)} seconds")
++            # close the simulator
++            env.close()
++        except KeyboardInterrupt:
++            pass
+ 
+ 
+ if __name__ == "__main__":
+-    raise SystemExit(main())
+\ No newline at end of file
++    main()
+diff --git a/source/whole_body_tracking/whole_body_tracking/rl/rsl_rl/runners/my_on_policy_runner.py b/source/whole_body_tracking/whole_body_tracking/rl/rsl_rl/runners/my_on_policy_runner.py
+index c9c4e5d..5757389 100644
+--- a/source/whole_body_tracking/whole_body_tracking/rl/rsl_rl/runners/my_on_policy_runner.py
++++ b/source/whole_body_tracking/whole_body_tracking/rl/rsl_rl/runners/my_on_policy_runner.py
+@@ -16,7 +16,7 @@ class MyOnPolicyRunner(OnPolicyRunner):
+     def save(self, path: str, infos=None):
+         """Save the model and training information."""
+         super().save(path, infos)
+-        if self.logger.logger_type in ["WandbLogWriter"]:
++        if getattr(self.logger, "logger_type", None) in ["wandb", "WandbLogWriter"]:
+             policy_path = path.split("model")[0]
+             filename = policy_path.split("/")[-2] + ".onnx"
+             export_policy_as_onnx(self.alg.policy, normalizer=self.obs_normalizer, path=policy_path, filename=filename)
+@@ -34,11 +34,15 @@ class MotionOnPolicyRunner(OnPolicyRunner):
+     def save(self, path: str, infos=None):
+         """Save the model and training information."""
+         super().save(path, infos)
+-        if self.logger.logger_type in ["WandbLogWriter"]:
+-            policy_path = path.split("model")[0]
+-            filename = policy_path.replace("\\", "/").split("/")[-2] + ".onnx"
+-            self.export_policy_to_onnx(self.env.unwrapped, path=policy_path, filename=filename)
+-            attach_onnx_metadata(self.env.unwrapped, wandb.run.name, path=policy_path, filename=filename)
++        # Export ONNX with every checkpoint whatever the logger; only the upload and registry link need W&B.
++        # rsl_rl 5.0.1 names the W&B logger "wandb", 5.4.2 names it "WandbLogWriter".
++        use_wandb = getattr(self.logger, "logger_type", None) in ["wandb", "WandbLogWriter"]
++        policy_path = path.split("model")[0]
++        filename = policy_path.replace("\\", "/").split("/")[-2] + ".onnx"
++        self.export_policy_to_onnx(self.env.unwrapped, path=policy_path, filename=filename)
++        run_path = wandb.run.name if use_wandb else os.path.basename(os.path.normpath(policy_path))
++        attach_onnx_metadata(self.env.unwrapped, run_path, path=policy_path, filename=filename)
++        if use_wandb:
+             wandb.save(policy_path + filename, base_path=os.path.dirname(policy_path))
+ 
+             # link the artifact registry to this run
+diff --git a/source/whole_body_tracking/whole_body_tracking/robots/g1.py b/source/whole_body_tracking/whole_body_tracking/robots/g1.py
+index cd8b7cc..6037e6b 100644
+--- a/source/whole_body_tracking/whole_body_tracking/robots/g1.py
++++ b/source/whole_body_tracking/whole_body_tracking/robots/g1.py
+@@ -24,8 +24,6 @@ DAMPING_7520_22 = 2.0 * DAMPING_RATIO * ARMATURE_7520_22 * NATURAL_FREQ
+ DAMPING_4010 = 2.0 * DAMPING_RATIO * ARMATURE_4010 * NATURAL_FREQ
+ 
+ G1_CYLINDER_CFG = ArticulationCfg(
+-    joint_ordering="physx",
+-    body_ordering="physx",
+     spawn=sim_utils.UrdfFileCfg(
+         fix_base=False,
+         asset_path=f"{ASSET_DIR}/unitree_description/urdf/g1/main.urdf",
+@@ -70,13 +68,13 @@ G1_CYLINDER_CFG = ArticulationCfg(
+                 ".*_hip_pitch_joint",
+                 ".*_knee_joint",
+             ],
+-            joint_effort_limit={
++            effort_limit_sim={
+                 ".*_hip_yaw_joint": 88.0,
+                 ".*_hip_roll_joint": 139.0,
+                 ".*_hip_pitch_joint": 88.0,
+                 ".*_knee_joint": 139.0,
+             },
+-            joint_velocity_limit={
++            velocity_limit_sim={
+                 ".*_hip_yaw_joint": 32.0,
+                 ".*_hip_roll_joint": 20.0,
+                 ".*_hip_pitch_joint": 32.0,
+@@ -102,24 +100,24 @@ G1_CYLINDER_CFG = ArticulationCfg(
+             },
+         ),
+         "feet": ImplicitActuatorCfg(
+-            joint_effort_limit=50.0,
+-            joint_velocity_limit=37.0,
++            effort_limit_sim=50.0,
++            velocity_limit_sim=37.0,
+             joint_names_expr=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
+             stiffness=2.0 * STIFFNESS_5020,
+             damping=2.0 * DAMPING_5020,
+             armature=2.0 * ARMATURE_5020,
+         ),
+         "waist": ImplicitActuatorCfg(
+-            joint_effort_limit=50,
+-            joint_velocity_limit=37.0,
++            effort_limit_sim=50,
++            velocity_limit_sim=37.0,
+             joint_names_expr=["waist_roll_joint", "waist_pitch_joint"],
+             stiffness=2.0 * STIFFNESS_5020,
+             damping=2.0 * DAMPING_5020,
+             armature=2.0 * ARMATURE_5020,
+         ),
+         "waist_yaw": ImplicitActuatorCfg(
+-            joint_effort_limit=88,
+-            joint_velocity_limit=32.0,
++            effort_limit_sim=88,
++            velocity_limit_sim=32.0,
+             joint_names_expr=["waist_yaw_joint"],
+             stiffness=STIFFNESS_7520_14,
+             damping=DAMPING_7520_14,
+@@ -135,7 +133,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
+                 ".*_wrist_pitch_joint",
+                 ".*_wrist_yaw_joint",
+             ],
+-            joint_effort_limit={
++            effort_limit_sim={
+                 ".*_shoulder_pitch_joint": 25.0,
+                 ".*_shoulder_roll_joint": 25.0,
+                 ".*_shoulder_yaw_joint": 25.0,
+@@ -144,7 +142,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
+                 ".*_wrist_pitch_joint": 5.0,
+                 ".*_wrist_yaw_joint": 5.0,
+             },
+-            joint_velocity_limit={
++            velocity_limit_sim={
+                 ".*_shoulder_pitch_joint": 37.0,
+                 ".*_shoulder_roll_joint": 37.0,
+                 ".*_shoulder_yaw_joint": 37.0,
+@@ -186,7 +184,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
+ 
+ G1_ACTION_SCALE = {}
+ for a in G1_CYLINDER_CFG.actuators.values():
+-    e = a.joint_effort_limit
++    e = a.effort_limit_sim
+     s = a.stiffness
+     names = a.joint_names_expr
+     if not isinstance(e, dict):
+diff --git a/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/commands.py b/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/commands.py
+index faa1ed5..dd953fb 100644
+--- a/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/commands.py
++++ b/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/commands.py
+@@ -75,7 +75,7 @@ class MotionCommand(CommandTerm):
+         self.time_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+         self.body_pos_relative_w = torch.zeros(self.num_envs, len(cfg.body_names), 3, device=self.device)
+         self.body_quat_relative_w = torch.zeros(self.num_envs, len(cfg.body_names), 4, device=self.device)
+-        self.body_quat_relative_w[:, :, 0] = 1.0
++        self.body_quat_relative_w[:, :, 3] = 1.0  # identity quaternion, xyzw (Isaac Lab 3.0)
+ 
+         self.bin_count = int(self.motion.time_step_total // (1 / (env.cfg.decimation * env.cfg.sim.dt))) + 1
+         self.bin_failed_count = torch.zeros(self.bin_count, dtype=torch.float, device=self.device)
+diff --git a/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/rewards.py b/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/rewards.py
+index 884d004..1f83ff9 100644
+--- a/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/rewards.py
++++ b/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/rewards.py
+@@ -4,13 +4,13 @@ import torch
+ from typing import TYPE_CHECKING
+ 
+ from isaaclab.managers import SceneEntityCfg
+-from isaaclab.sensors import ContactSensor
+ from isaaclab.utils.math import quat_error_magnitude
+ 
+ from whole_body_tracking.tasks.tracking.mdp.commands import MotionCommand
+ 
+ if TYPE_CHECKING:
+     from isaaclab.envs import ManagerBasedRLEnv
++    from isaaclab.sensors import ContactSensor
+ 
+ 
+ def _get_body_indexes(command: MotionCommand, body_names: list[str] | None) -> list[int]:
+diff --git a/source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py b/source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py
+index 77edf33..b6ff675 100644
+--- a/source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py
++++ b/source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py
+@@ -12,12 +12,10 @@ from isaaclab.managers import ObservationTermCfg as ObsTerm
+ from isaaclab.managers import RewardTermCfg as RewTerm
+ from isaaclab.managers import SceneEntityCfg
+ from isaaclab.managers import TerminationTermCfg as DoneTerm
+-from isaaclab.physics import PhysxAutoCfg
+ from isaaclab.scene import InteractiveSceneCfg
+ from isaaclab.sensors import ContactSensorCfg
+ from isaaclab.sim import SimulationCfg
+ from isaaclab.terrains import TerrainImporterCfg
+-from isaaclab.visualizers import VisualizerCfg
+ 
+ ##
+ # Pre-defined configs
+@@ -26,10 +24,8 @@ from isaaclab.utils.configclass import configclass
+ from isaaclab.utils.noise import UniformNoiseCfg as Unoise
+ 
+ from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg, NewtonCollisionPipelineCfg, NewtonShapeCfg
+-from isaaclab_ov.physics import OvPhysxCfg
+ from isaaclab_physx.physics import PhysxCfg
+ from isaaclab_tasks.utils import PresetCfg, preset
+-from isaaclab_visualizers.kit import KitVisualizerCfg
+ 
+ import whole_body_tracking.tasks.tracking.mdp as mdp
+ 
+@@ -40,11 +36,12 @@ import whole_body_tracking.tasks.tracking.mdp as mdp
+ 
+ @configclass
+ class RoughPhysicsCfg(PresetCfg):
+-    """Shared physics preset for all rough-terrain locomotion envs."""
++    """Physics presets of the tracking task: PhysX (default) or Newton MJWarp."""
+ 
+-    isaacsim_physx = PhysxCfg(gpu_max_rigid_patch_count=10 * 2**15)
+-    ovphysx = OvPhysxCfg(gpu_max_rigid_patch_count=10 * 2**15)
+-    physx = PhysxAutoCfg(isaacsim_physx=isaacsim_physx, ovphysx=ovphysx)
++    # Isaac Lab 3.0.0-beta2 preset layout (see isaaclab_tasks velocity_env_cfg.py); PhysX is the default
++    # backend, matching BeyondMimic's original training setup.
++    default = PhysxCfg(gpu_max_rigid_patch_count=10 * 2**15)
++    physx = default
+     newton_mjwarp = NewtonCfg(
+         solver_cfg=MJWarpSolverCfg(
+             njmax=1000,
+@@ -57,9 +54,8 @@ class RoughPhysicsCfg(PresetCfg):
+         collision_cfg=NewtonCollisionPipelineCfg(max_triangle_pairs=2_500_000),
+         num_substeps=1,
+         debug_mode=False,
+-        default_shape_cfg=NewtonShapeCfg(margin=0.0, ke=160000.0, kd=1100.0),
++        default_shape_cfg=NewtonShapeCfg(margin=0.0),
+     )
+-    default = newton_mjwarp
+ 
+ 
+ ##
+@@ -335,9 +331,9 @@ class CurriculumCfg:
+ 
+ @configclass
+ class TrackingEnvCfg(ManagerBasedRLEnvCfg):
+-    """Configuration for the locomotion velocity-tracking environment."""
++    """Configuration for the motion-tracking environment."""
+ 
+-    # Simulation settings — shared physics preset (PhysX + MJWarp) for all rough-terrain envs
++    # Simulation settings: physics preset (RoughPhysicsCfg; PhysX by default)
+     sim: SimulationCfg = SimulationCfg(physics=RoughPhysicsCfg())
+     # Scene settings
+     scene: MySceneCfg = MySceneCfg(num_envs=4096, env_spacing=2.5)
+@@ -361,8 +357,9 @@ class TrackingEnvCfg(ManagerBasedRLEnvCfg):
+         self.sim.render_interval = self.decimation
+         self.sim.physics_material = self.scene.terrain.physics_material
+         # viewer settings
+-        self.sim.default_visualizer_cfg = VisualizerCfg(eye=(1.5, 1.5, 1.5))
+-        self.sim.visualizer_cfgs = [KitVisualizerCfg(origin_type="asset", origin_track_path="robot")]
++        self.viewer.eye = (1.5, 1.5, 1.5)
++        self.viewer.origin_type = "asset_root"
++        self.viewer.asset_name = "robot"
+         # update sensor update periods
+         # we tick all the sensors based on the smallest update period (physics update period)
+         if self.scene.height_scanner is not None:
+diff --git a/source/whole_body_tracking/whole_body_tracking/utils/full_clip.py b/source/whole_body_tracking/whole_body_tracking/utils/full_clip.py
+new file mode 100644
+index 0000000..9bd15e1
+--- /dev/null
++++ b/source/whole_body_tracking/whole_body_tracking/utils/full_clip.py
+@@ -0,0 +1,65 @@
++"""Play the reference clip once, start to end, for evaluation and review videos.
++
++Training samples episode start times adaptively and caps episodes at 10 s, so a training rollout never
++shows the whole clip in order. ``configure_full_clip`` turns an env config into a single pass of the
++clip from frame 0:
++
++- the episode lasts the clip (it times out two steps before the motion command would wrap around);
++- the robot starts exactly on the reference (no pose, velocity or joint-position noise);
++- no pushes (the startup randomisation of friction, CoM and default joint offsets is kept);
++- training terminations are off, so a fall stays visible instead of restarting the clip.
++
++Call ``start_from_frame_zero`` after the simulation app has launched (importing the command module
++loads USD) and before the env is created.
++"""
++
++from __future__ import annotations
++
++import numpy as np
++
++
++def clip_frames(motion_file: str) -> int:
++    """Number of frames in a motion ``.npz`` written by ``csv_to_npz.py``."""
++    with np.load(motion_file) as data:
++        return int(data["joint_pos"].shape[0])
++
++
++def front_view_eye(motion_file: str, distance: float = 3.0, height: float = 0.35) -> tuple[float, float, float]:
++    """Camera offset from the robot root that faces the robot from the front (like the source video).
++
++    Uses the mean heading of the reference pelvis over the clip (body 0, quaternions xyzw as written by
++    ``csv_to_npz.py`` on Isaac Lab 3.0); the G1 faces its pelvis +x axis.
++    """
++    with np.load(motion_file) as data:
++        x, y, z, w = np.moveaxis(data["body_quat_w"][:, 0], -1, 0)
++    yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
++    heading = np.arctan2(np.sin(yaw).mean(), np.cos(yaw).mean())
++    return (float(distance * np.cos(heading)), float(distance * np.sin(heading)), height)
++
++
++def configure_full_clip(env_cfg, motion_file: str) -> int:
++    """Edit ``env_cfg`` in place for one full pass of the clip; returns the number of policy steps to run."""
++    frames = clip_frames(motion_file)
++    step_dt = env_cfg.decimation * env_cfg.sim.dt
++    # max_episode_length = ceil(episode_length_s / step_dt) = frames - 2, so the time-out reset comes before
++    # the command reaches the last frame and resamples
++    env_cfg.episode_length_s = (frames - 2.5) * step_dt
++    motion = env_cfg.commands.motion
++    motion.pose_range = {}
++    motion.velocity_range = {}
++    motion.joint_position_range = (0.0, 0.0)
++    motion.debug_vis = False
++    env_cfg.events.push_robot = None
++    for name in ("anchor_pos", "anchor_ori", "ee_body_pos"):
++        setattr(env_cfg.terminations, name, None)
++    return frames - 3
++
++
++def start_from_frame_zero() -> None:
++    """Make every motion-command reset start at frame 0 instead of an adaptively sampled frame."""
++    from whole_body_tracking.tasks.tracking.mdp.commands import MotionCommand
++
++    def _frame_zero(self, env_ids):
++        self.time_steps[env_ids] = 0
++
++    MotionCommand._adaptive_sampling = _frame_zero

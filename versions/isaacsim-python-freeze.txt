@@ -1,0 +1,189 @@
+absl-py==2.5.0
+aiohttp==3.13.3
+antlr4-python3-runtime==4.9.3
+anytree==2.13.0
+asttokens==3.0.2
+click==8.4.2
+cloudpickle==3.1.2
+cmeel==0.60.1
+cmeel-assimp==6.0.5
+cmeel-boost==1.90.0
+cmeel-console-bridge==1.0.2.3
+cmeel-octomap==1.10.0
+cmeel-qhull==8.0.2.1
+cmeel-tinyxml2==11.0.0
+cmeel-urdfdom==6.0.0
+cmeel-zlib==1.3.2
+coal==3.0.3
+comm==0.2.3
+coverage==7.6.1
+cuda-bindings==12.9.4
+cuda-pathfinder==1.2.2
+daqp==0.8.5
+debugpy==1.8.21
+decorator==4.4.2
+dex-retargeting==0.5.0
+egl-probe==1.0.2
+eigenpy==3.13.0
+einops==0.8.2
+etils==1.14.0
+executing==2.2.1
+farama-notifications==0.0.6
+filelock==3.29.0
+flaky==3.8.1
+flatdict==4.1.0
+fsspec==2026.4.0
+gitdb==4.0.12
+gitpython==3.1.57
+glfw==2.10.2
+-e file://<go2_project>/go2_train/go2_locomotion/source/go2_locomotion  (the Go2 project sharing this Isaac Lab install)
+grpcio==1.83.0
+gym==0.23.1
+gym-notices==0.1.0
+gymnasium==1.2.1
+hf-xet==1.5.2
+hidapi==0.14.0.post2
+huggingface-hub==0.36.2
+hydra-core==1.3.4
+imageio-ffmpeg==0.6.0
+imgui==2.0.0
+imgui-bundle==1.92.801
+importlib-metadata==9.0.0
+iniconfig==2.3.0
+inquirerpy==0.3.4
+ipython==9.15.0
+ipython-pygments-lexers==1.1.1
+ipywidgets==8.1.5
+-e file://<ISAACLAB_PATH>/source/isaaclab
+-e file://<ISAACLAB_PATH>/source/isaaclab_assets
+-e file://<ISAACLAB_PATH>/source/isaaclab_contrib
+-e file://<ISAACLAB_PATH>/source/isaaclab_experimental
+-e file://<ISAACLAB_PATH>/source/isaaclab_mimic
+-e file://<ISAACLAB_PATH>/source/isaaclab_newton
+-e file://<ISAACLAB_PATH>/source/isaaclab_ov
+-e file://<ISAACLAB_PATH>/source/isaaclab_ovphysx
+-e file://<ISAACLAB_PATH>/source/isaaclab_physx
+-e file://<ISAACLAB_PATH>/source/isaaclab_ppisp
+-e file://<ISAACLAB_PATH>/source/isaaclab_rl
+-e file://<ISAACLAB_PATH>/source/isaaclab_tasks
+-e file://<ISAACLAB_PATH>/source/isaaclab_tasks_experimental
+-e file://<ISAACLAB_PATH>/source/isaaclab_teleop
+-e file://<ISAACLAB_PATH>/source/isaaclab_visualizers
+isaacteleop==1.3.131
+jedi==0.20.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+junitparser==5.0.1
+jupyterlab-widgets==3.0.16
+lazy-loader==0.5
+libcoal==3.0.3
+libpinocchio==4.1.0
+loop-rate-limiters==1.2.0
+lxml==6.1.1
+markdown==3.10.2
+markdown-it-py==4.2.0
+matplotlib-inline==0.2.2
+mdurl==0.1.2
+ml-dtypes==0.5.4
+moviepy==1.0.3
+mpmath==1.3.0
+msgpack==1.2.1
+msgspec==0.21.1
+mujoco==3.8.1
+mujoco-warp==3.8.1
+networkx==3.6.1
+newton==1.2.1
+newton-actuators==0.1.0
+nlopt==2.11.0
+numpy==2.5.1
+nvidia-cublas-cu12==12.8.4.1
+nvidia-cuda-cupti-cu12==12.8.90
+nvidia-cuda-nvrtc-cu12==12.8.93
+nvidia-cuda-runtime-cu12==12.8.90
+nvidia-cudnn-cu12==9.10.2.21
+nvidia-cufft-cu12==11.3.3.83
+nvidia-cufile-cu12==1.13.1.3
+nvidia-curand-cu12==10.3.9.90
+nvidia-cusolver-cu12==11.7.3.90
+nvidia-cusparse-cu12==12.5.8.93
+nvidia-cusparselt-cu12==0.7.1
+nvidia-nccl-cu12==2.27.5
+nvidia-nvjitlink-cu12==12.8.93
+nvidia-nvshmem-cu12==3.4.5
+nvidia-nvtx-cu12==12.8.90
+omegaconf==2.3.1
+omniverseclient==2.71.1.7015
+onnx==1.21.0
+onnx-ir==0.2.1
+onnxscript==0.7.1
+orjson==3.11.9
+parso==0.8.7
+pexpect==4.9.0
+pfzy==0.3.4
+pin==4.1.0
+pin-pink==3.3.0
+pip==26.1.2
+platformdirs==4.11.0
+pluggy==1.6.0
+prettytable==3.3.0
+proglog==0.1.12
+prompt-toolkit==3.0.53
+protobuf==7.35.1
+psutil==7.2.2
+ptyprocess==0.7.0
+pure-eval==0.2.3
+pyarrow==23.0.1
+pyglet==2.1.15
+pygments==2.20.0
+pyopengl==3.1.10
+pyopengl-accelerate==3.1.10
+pytest==9.1.1
+pytest-mock==3.15.1
+pytetwild==0.2.3
+pytransform3d==3.16.0
+pyvers==0.2.3
+pyzmq==27.1.0
+qpsolvers==4.13.0
+ray==2.56.1
+referencing==0.37.0
+regex==2026.7.19
+rerun-sdk==0.35.0
+rich==14.3.4
+rl-games @ git+https://github.com/isaac-sim/rl_games.git@6b3534f29568158e9e29ec8bf83cc88fce5f0cae
+robomimic @ git+https://github.com/ARISE-Initiative/robomimic.git@7c66e7a41b5d9dcc905b1a68346bfee1b49b79c9
+rpds-py==2026.6.3
+rsl-rl-lib==5.0.1
+safetensors==0.8.0
+scipy==1.18.0
+setproctitle==1.3.7
+setuptools==81.0.0
+skrl==2.1.0
+smmap==5.0.3
+stable-baselines3==2.9.0
+stack-data==0.6.3
+standard-distutils==3.11.9
+sympy==1.14.0
+tensorboard==2.21.0
+tensorboard-data-server==0.7.2
+tensorboardx==2.6.5
+tensordict==0.13.0
+termcolor==3.3.0
+tokenizers==0.22.2
+tomli==2.4.1
+torch==2.10.0+cu128
+torchvision==0.25.0+cu128
+tqdm==4.67.1
+traitlets==5.15.1
+transformers==4.57.6
+triton==3.6.0
+usd-core==25.11
+usd-exchange==2.3.0
+viser==1.0.30
+wandb==0.28.1
+warp-lang==1.13.0
+wcwidth==0.8.2
+websockets==16.1.1
+werkzeug==3.1.8
+widgetsnbextension==4.0.15
+zipp==4.1.0
+zstandard==0.25.0

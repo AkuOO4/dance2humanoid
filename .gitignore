@@ -1,0 +1,40 @@
+# Third-party repos and environments (pinned in versions.md)
+third_party/
+envs/
+.venv/
+
+# Data, outputs, logs
+data/
+logs/
+outputs/
+wandb/
+
+# Licensed body models and checkpoints (SMPL-X / SMPL / MANO / GENMO licences forbid redistribution)
+*.zip
+*.pkl
+*.npz
+*.ckpt
+*.pt
+*.pth
+*.onnx
+
+# Python
+__pycache__/
+*.pyc
+
+# Machine-specific settings (copy local.env.example)
+local.env
+
+# Tool caches and editor settings
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+.vscode/
+
+# Release archives (scripts/make_release.sh)
+dist/
+
+# Internal records and notes: consent records name third parties; kept on the development machine only
+metadata/web_candidates.csv
+docs/internal/
+docs/requirements.md
